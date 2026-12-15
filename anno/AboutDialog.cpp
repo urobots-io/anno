@@ -4,6 +4,9 @@
 #include "AboutDialog.h"
 #include "git_info.h"
 #include "product_info.h"
+#ifdef ANNO_USE_OPENCV
+#include <opencv2/core/version.hpp>
+#endif
 
 namespace {
 // web page of a repository: https://host/path.git or git@host:path.git -> https://host/path

@@ -24,7 +24,7 @@ void ImageModel::Load(const ImageData& image) {
 }
 
 void ImageModel::Clear() {
-	image_ = {};
+	image_ = ImageData();
 	pixmap_ = QPixmap();
 	set_loaded(false);
 }

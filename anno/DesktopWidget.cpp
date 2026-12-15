@@ -9,6 +9,8 @@
 #include "ProxyLabel.h"
 #include "ScriptPainter.h"
 #include <QApplication>
+#include <QBuffer>
+#include <QImageReader>
 #include <QJSEngine>
 #include <QMatrix3x3>
 #include <QMetaMethod>
@@ -19,6 +21,58 @@
 #include <cmath>
 #ifdef ANNO_USE_OPENCV
 #include <opencv2/videoio.hpp>
+// cv::imdecodeanimation is not available in older versions (Ubuntu packages)
+#define ANNO_OPENCV_HAS_ANIMATION (CV_VERSION_MAJOR > 4 || (CV_VERSION_MAJOR == 4 && CV_VERSION_MINOR >= 12))
+
+namespace {
+struct DecodedAnimation {
+    std::vector<cv::Mat> frames;
+    std::vector<int> durations; // milliseconds
+    int loop_count = 0;         // 0: infinite
+};
+
+/// Decodes all frames of a GIF / WebP file.
+/// Returns false if the file has less than two frames, it is shown as image then.
+bool DecodeAnimation(const QByteArray &buffer, DecodedAnimation &result) {
+#if ANNO_OPENCV_HAS_ANIMATION
+    cv::Mat raw(1, int(buffer.size()), CV_8UC1, (void*)buffer.data());
+    cv::Animation animation;
+    try {
+        // decode two frames first: files with a single frame are shown as image
+        if (!cv::imdecodeanimation(raw, animation, 0, 2) || animation.frames.size() < 2) {
+            return false;
+        }
+        animation = cv::Animation();
+        if (!cv::imdecodeanimation(raw, animation) || animation.frames.size() < 2) {
+            return false;
+        }
+    }
+    catch (const cv::Exception &) {
+        return false;
+    }
+    result.frames = animation.frames;
+    result.durations = animation.durations;
+    result.loop_count = animation.loop_count;
+    return true;
+#else
+    QByteArray data(buffer);
+    QBuffer device(&data);
+    device.open(QIODevice::ReadOnly);
+    QImageReader reader(&device);
+    if (!reader.supportsAnimation()) {
+        return false;
+    }
+    for (auto frame = reader.read(); !frame.isNull(); frame = reader.read()) {
+        auto image = frame.convertToFormat(QImage::Format_BGR888);
+        result.frames.push_back(cv::Mat(image.height(), image.width(), CV_8UC3, (void*)image.constBits(), image.bytesPerLine()).clone());
+        result.durations.push_back(reader.nextImageDelay());
+    }
+    // Qt: number of repetitions after the first run, -1: infinite
+    result.loop_count = reader.loopCount() + 1;
+    return result.frames.size() >= 2;
+#endif
+}
+}
 #endif
 
 struct PaintExtraFunctionsDW : public PaintExtraFunctions {
@@ -281,19 +335,8 @@ bool DesktopWidget::OpenAnimation() {
         return false;
     }
 
-    cv::Mat raw(1, int(buffer.size()), CV_8UC1, (void*)buffer.data());
-    cv::Animation animation;
-    try {
-        // decode two frames first: files with a single frame are shown as image
-        if (!cv::imdecodeanimation(raw, animation, 0, 2) || animation.frames.size() < 2) {
-            return false;
-        }
-        animation = cv::Animation();
-        if (!cv::imdecodeanimation(raw, animation) || animation.frames.size() < 2) {
-            return false;
-        }
-    }
-    catch (const cv::Exception &) {
+    DecodedAnimation animation;
+    if (!DecodeAnimation(buffer, animation)) {
         return false;
     }
 

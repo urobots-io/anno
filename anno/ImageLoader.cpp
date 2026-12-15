@@ -3,6 +3,7 @@
 
 #include "ImageLoader.h"
 #include "FilesystemInterface.h"
+#include <QImage>
 #ifdef ANNO_USE_OPENCV
 #pragma warning(disable: 4996)
 #include <ImfHeader.h>

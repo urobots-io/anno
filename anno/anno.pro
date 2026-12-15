@@ -225,6 +225,9 @@ FORMS += \
 
 RESOURCES += MainWindow.qrc
 
+# icon of the app bundle (Finder, Dock)
+macx: ICON = Resources/anno.icns
+
 # Default rules for deployment.
 qnx: target.path = /tmp/$${TARGET}/bin
 else: unix:!android: target.path = /opt/$${TARGET}/bin

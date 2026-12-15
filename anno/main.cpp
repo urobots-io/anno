@@ -41,6 +41,10 @@ int main(int argc, char *argv[]) {
 
 	urobots::qt_helpers::settings::Initialize("anno");
 
+    // Linux desktops take the icon of the window from the desktop entry with this name,
+    // see scripts/install_desktop_entry.sh
+    QGuiApplication::setDesktopFileName("anno");
+
     MainWindow w;
 	w.showMaximized();    
 

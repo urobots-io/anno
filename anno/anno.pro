@@ -9,6 +9,10 @@ greaterThan(QT_MAJOR_VERSION, 5) {
 
 CONFIG += c++17
 
+# Headers of Qt 6.10.0 use __yield() without declaring it, which is an error with Xcode 27
+# (QT_ARCH is x86_64 for universal Qt builds, -Xarch_arm64 applies the option to arm64 only)
+macx: QMAKE_CXXFLAGS += -Xarch_arm64 -includearm_acle.h
+
 # The following define makes your compiler emit warnings if you use
 # any Qt feature that has been marked deprecated (the exact warnings
 # depend on your compiler). Please consult the documentation of the

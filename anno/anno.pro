@@ -25,6 +25,14 @@ else: versionTarget.commands += cd $$PWD; bash scripts/generate_git_info.sh
 versionTarget.depends = FORCE
 QMAKE_EXTRA_TARGETS += versionTarget
 PRE_TARGETDEPS += git_info.cpp
+!win32 {
+    # update git_info.cpp before it is compiled, also if the build folder is not the source folder
+    versionObject.target = git_info.o
+    versionObject.depends = git_info.cpp
+    QMAKE_EXTRA_TARGETS += versionObject
+    # qmake does not find the path of a missing file (first build)
+    !exists($$PWD/git_info.cpp): system(cd $$shell_quote($$PWD) && bash scripts/generate_git_info.sh)
+}
 
 
 # You can also make your code fail to compile if it uses deprecated APIs.

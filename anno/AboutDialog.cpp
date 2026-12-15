@@ -55,6 +55,8 @@ AboutDialog::AboutDialog(QWidget *parent)
     ui.version_label->setText(tr("Version %0").arg(ANNO_PRODUCT_VERSION_STRING));
     ui.build_time_label->setText(tr("Build time %0").arg(__DATE__ " " __TIME__));
 
+    ui.qt_version_label->setText(tr("Qt Version %0").arg(qVersion()));
+
 #ifdef ANNO_USE_OPENCV
     ui.opencv_version_label->setText(tr("OpenCV Version %0").arg(CV_VERSION));
 #else    

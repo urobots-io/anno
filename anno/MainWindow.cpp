@@ -6,6 +6,7 @@
 #include "ToolboxWidget.h"
 #include "Desktop3dWindow.h"
 #include "ErrorsListDialog.h"
+#include "ImagePropertiesWidget.h"
 #include "ImageSettingsWidget.h"
 #include "LabelDefinitionPropertiesWidget.h"
 #include "messagebox.h"
@@ -14,13 +15,26 @@
 #include "ProjectSettingsWidget.h"
 #include "LabelPropertiesWidget.h"
 #include "SourcePicturesWidget.h"
+#include "VideoSlider.h"
 #include <QCloseEvent>
+#include <QCoreApplication>
+#include <QDir>
 #include <QDockWidget>
 #include <QFileDialog>
 #include <QInputDialog>
 #include <QSettings>
 #include <QShortcut>
 #include <QStringBuilder>
+#include <QFileInfo>
+#include <QFontDatabase>
+#include <QHBoxLayout>
+#include <QSet>
+#include <algorithm>
+#include <cmath>
+#include <QMenu>
+#include <QToolBar>
+#include <QToolButton>
+#include <QWidgetAction>
 
 using namespace std;
 using namespace urobots::qt_helpers;
@@ -100,38 +114,25 @@ MainWindow::MainWindow(QWidget *parent)
 	// selected label
     connect(ui.desktop, &DesktopWidget::selected_label_changed, ui.label_editor, &LabelPropertiesWidget::OnSelectedLabelChanged);
     connect(ui.label_editor, &LabelPropertiesWidget::DeleteLabel, ui.desktop, &DesktopWidget::DeleteLabel);
-    connect(ui.desktop, &DesktopWidget::image_properties_changed, ui.image_properties, &ImagePropertiesWidget::setProperties);
 
     // project settings
     ui.project_settings->Init(&model_);
-
-    // image settings
-    ui.image_settings->Init(&ui.desktop->GetBackgroundImage());
 
     ui.mouse_pos_label->setWidthHint(120);
     ui.color_value_label->setWidthHint(120);
     ui.mouse_pos_label->setElideMode(Qt::ElideRight);
     ui.color_value_label->setElideMode(Qt::ElideRight);
 
-    // navigation
-    ui.mainToolBar->addSeparator();
-
-    NavigationWidget* navigationWidget = new NavigationWidget(model_.get_navigation_model(), this);    
-    ui.mainToolBar->addWidget(navigationWidget);
-
-    /*
-    QWidget *spacerWidget = new QWidget(this);
-    spacerWidget->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
-    spacerWidget->setVisible(true);
-    ui.mainToolBar->addWidget(spacerWidget);
-    */
-
+    InitToolbars();
+    InitTextViewer();
+    InitVideoControls();
 
 
     UpdateApplicationTitle();
     UpdateProjectControls();
 
     recent_projects_.Init("recentProjectsList", ui.menuRecent_Projects);
+    InitExamplesMenu();
     connect(&recent_projects_, &RecentActionsList::ActionSelected, this, &MainWindow::OpenRecentProject);	
 
     setFocus();
@@ -142,6 +143,279 @@ MainWindow::MainWindow(QWidget *parent)
 
 MainWindow::~MainWindow() {
 	model_.ClearProject();
+}
+
+namespace {
+// files larger than this are not shown in the text viewer
+const qint64 max_text_file_size = 1024 * 1024;
+
+bool IsTextFile(const QString &file_id) {
+    static const QSet<QString> text_suffixes = {
+        "txt", "log", "md", "markdown", "rst", "csv", "tsv",
+        "json", "anno", "xml", "yaml", "yml", "ini", "cfg", "conf", "toml",
+        "c", "cc", "cpp", "cxx", "h", "hh", "hpp", "hxx", "py", "js", "ts", "java", "cs",
+        "pro", "pri", "cmake", "bat", "cmd", "sh", "ps1",
+        "html", "htm", "css"
+    };
+    return text_suffixes.contains(QFileInfo(file_id).suffix().toLower());
+}
+
+QString FormatFileSize(qint64 size) {
+    if (size >= 1024 * 1024) {
+        return QString("%1 MB").arg(size / (1024.0 * 1024.0), 0, 'f', 1);
+    }
+    if (size >= 1024) {
+        return QString("%1 KB").arg(size / 1024.0, 0, 'f', 1);
+    }
+    return QString("%1 bytes").arg(size);
+}
+}
+
+void MainWindow::InitTextViewer() {
+    text_view_ = new QPlainTextEdit(this);
+    text_view_->setReadOnly(true);
+    text_view_->setLineWrapMode(QPlainTextEdit::NoWrap);
+    text_view_->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
+    text_view_->hide();
+
+    text_message_ = new QLabel(this);
+    text_message_->setAlignment(Qt::AlignCenter);
+    text_message_->setWordWrap(true);
+    text_message_->setBackgroundRole(QPalette::Mid);
+    text_message_->setAutoFillBackground(true);
+    text_message_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
+    text_message_->hide();
+
+    // below the image view, which is hidden while a text file is shown
+    int index = ui.center_verticalLayout->indexOf(ui.desktop);
+    ui.center_verticalLayout->insertWidget(index + 1, text_view_);
+    ui.center_verticalLayout->insertWidget(index + 2, text_message_);
+}
+
+namespace {
+QString FormatVideoTime(double seconds) {
+    int ms = int(std::lround(seconds * 1000));
+    int h = ms / 3600000;
+    int m = (ms / 60000) % 60;
+    int s = (ms / 1000) % 60;
+    QString text = QString("%1:%2.%3")
+        .arg(m, 2, 10, QChar('0'))
+        .arg(s, 2, 10, QChar('0'))
+        .arg(ms % 1000, 3, 10, QChar('0'));
+    return h ? QString("%1:%2").arg(h).arg(text) : text;
+}
+}
+
+void MainWindow::InitVideoControls() {
+    video_controls_ = new QWidget(this);
+    auto layout = new QHBoxLayout(video_controls_);
+    // 5 extra pixels at the bottom separate the marker band from the scale bar
+    layout->setContentsMargins(4, 2, 4, 2 + 5);
+    layout->setSpacing(4);
+
+    auto prev_button = new QToolButton(video_controls_);
+    prev_button->setIcon(QIcon(":/MainWindow/Resources/video_prev.ico"));
+    prev_button->setToolTip(tr("Previous frame"));
+    prev_button->setAutoRaise(true);
+
+    video_slider_ = new VideoSlider(video_controls_);
+
+    auto next_button = new QToolButton(video_controls_);
+    next_button->setIcon(QIcon(":/MainWindow/Resources/video_next.ico"));
+    next_button->setToolTip(tr("Next frame"));
+    next_button->setAutoRaise(true);
+
+    video_time_label_ = new QLabel(video_controls_);
+    video_time_label_->setMinimumWidth(video_time_label_->fontMetrics().horizontalAdvance("00:00.000 / 00:00.000   frame 000000 / 000000"));
+
+    layout->addWidget(prev_button);
+    layout->addWidget(video_slider_, 1);
+    layout->addWidget(next_button);
+    layout->addWidget(video_time_label_);
+
+    video_controls_->setBackgroundRole(QPalette::Base);
+    video_controls_->setAutoFillBackground(true);
+    video_controls_->hide();
+
+    // between the image and the scale / pixel value bar
+    ui.center_verticalLayout->insertWidget(ui.center_verticalLayout->indexOf(ui.desktop) + 1, video_controls_);
+
+    connect(video_slider_, &QSlider::valueChanged, ui.desktop, &DesktopWidget::SetVideoFrame);
+    connect(prev_button, &QToolButton::clicked, this, [this] { video_slider_->setValue(video_slider_->value() - 1); });
+    connect(next_button, &QToolButton::clicked, this, [this] { video_slider_->setValue(video_slider_->value() + 1); });
+
+    connect(ui.desktop, &DesktopWidget::video_loaded, this, [this](int frame_count) {
+        video_controls_->setVisible(frame_count > 0);
+        QSignalBlocker blocker(video_slider_);
+        video_slider_->setRange(0, std::max(0, frame_count - 1));
+        video_slider_->setPageStep(std::max(1, frame_count / 20));
+        UpdateVideoMarkerCounts();
+    });
+    connect(ui.desktop, &DesktopWidget::video_frame_changed, this, [this](int frame) {
+        QSignalBlocker blocker(video_slider_);
+        video_slider_->setValue(frame);
+        UpdateVideoTimeLabel(frame);
+    });
+}
+
+void MainWindow::UpdateVideoMarkerCounts() {
+    std::vector<int> counts;
+    const auto &times = ui.desktop->GetVideoFrameTimes();
+    int frames = int(times.size());
+    if (selected_file_ && frames > 0) {
+        // a frame shows a marker if start <= frame time < start + duration (see Label::IsActiveAt);
+        // frame times are sorted, the markers cover a continuous range of frames
+        const double eps = 1e-6;
+        auto first_frame_at = [&](double time) {
+            return int(std::lower_bound(times.begin(), times.end(), time - eps) - times.begin());
+        };
+        std::vector<int> delta(frames + 1, 0);
+        for (const auto &label : selected_file_->labels_) {
+            double start = label->GetStartTime();
+            double duration = label->GetDuration();
+            int first = first_frame_at(start);
+            int end = duration < 0 ? frames : first_frame_at(start + duration);
+            if (end > first) {
+                ++delta[first];
+                --delta[end];
+            }
+        }
+        counts.resize(frames);
+        int count = 0;
+        for (int i = 0; i < frames; ++i) {
+            count += delta[i];
+            counts[i] = count;
+        }
+    }
+    video_slider_->SetMarkerCounts(std::move(counts));
+}
+
+void MainWindow::UpdateVideoTimeLabel(int frame) {
+    const auto &times = ui.desktop->GetVideoFrameTimes();
+    int frames = int(times.size());
+    if (frame < 0 || frame >= frames) {
+        video_time_label_->clear();
+        return;
+    }
+    video_time_label_->setText(tr("%1 / %2   frame %3 / %4")
+        .arg(FormatVideoTime(times[frame]))
+        .arg(FormatVideoTime(ui.desktop->GetVideoDuration()))
+        .arg(frame)
+        .arg(frames - 1));
+}
+
+void MainWindow::ShowTextFile(QString file_id) {
+    const bool show_text = !file_id.isEmpty();
+    ui.desktop->setVisible(!show_text);
+    ui.desktop_controls_widget->setVisible(!show_text);
+    text_view_->hide();
+    text_message_->hide();
+    text_view_->clear();
+
+    auto filesystem = model_.get_filesystem();
+    if (!show_text || !filesystem) {
+        return;
+    }
+
+    // check the size before loading local files, they may be huge
+    qint64 size = -1;
+    auto local_path = filesystem->GetLocalPath(file_id);
+    if (!local_path.isEmpty()) {
+        size = QFileInfo(local_path).size();
+    }
+
+    QByteArray content;
+    if (size <= max_text_file_size) {
+        content = filesystem->LoadFile(file_id);
+        size = content.size();
+    }
+
+    if (size > max_text_file_size) {
+        text_message_->setText(tr("%1 is too large to display (%2, the limit is %3).")
+            .arg(QFileInfo(file_id).fileName())
+            .arg(FormatFileSize(size))
+            .arg(FormatFileSize(max_text_file_size)));
+        text_message_->show();
+        return;
+    }
+
+    text_view_->setPlainText(QString::fromUtf8(content));
+    text_view_->show();
+}
+
+void MainWindow::InitToolbars() {
+    // toolbar above the image: evaluate, back / forward and the current file path
+    auto image_toolbar = new QToolBar(this);
+    image_toolbar->setStyleSheet("QToolBar { border: none; background: palette(base); }");
+    image_toolbar->addAction(ui.evaluate_in_roi_action);
+    image_toolbar->addSeparator();
+    image_toolbar->addWidget(new NavigationWidget(model_.get_navigation_model(), image_toolbar));
+    ui.center_verticalLayout->insertWidget(0, image_toolbar);
+
+    // image properties: panel in the top right corner of the image, shown by a toggle button
+    auto image_properties = new ImagePropertiesWidget(ui.desktop);
+    image_properties->hide();
+    ui.verticalLayout_2->setContentsMargins(8, 8, 8, 8);
+    ui.verticalLayout_2->addWidget(image_properties, 0, Qt::AlignTop | Qt::AlignRight);
+    connect(ui.desktop, &DesktopWidget::image_properties_changed, image_properties, &ImagePropertiesWidget::setProperties);
+
+    auto image_properties_action = new QAction(QIcon(":/MainWindow/Resources/image_info.ico"), tr("Image properties"), this);
+    image_properties_action->setCheckable(true);
+    connect(image_properties_action, &QAction::toggled, image_properties, &QWidget::setVisible);
+    image_toolbar->addSeparator();
+    image_toolbar->addAction(image_properties_action);
+
+    // display settings (contrast, brightness, ...) in a drop-down
+    auto display_button = new QToolButton(image_toolbar);
+    display_button->setIcon(QIcon(":/MainWindow/Resources/image_display.ico"));
+    display_button->setToolTip(tr("Display settings"));
+    display_button->setPopupMode(QToolButton::InstantPopup);
+    auto display_menu = new QMenu(display_button);
+    auto image_settings = new ImageSettingsWidget(display_menu);
+    image_settings->setMinimumWidth(360);
+    image_settings->Init(&ui.desktop->GetBackgroundImage());
+    auto display_action = new QWidgetAction(display_menu);
+    display_action->setDefaultWidget(image_settings);
+    display_menu->addAction(display_action);
+    display_button->setMenu(display_menu);
+    image_toolbar->addWidget(display_button);
+
+    // project and undo / redo buttons, in the menu bar line
+    auto menu_toolbar = new QToolBar(this);
+    menu_toolbar->setIconSize(QSize(32, 32));
+    menu_toolbar->setStyleSheet("QToolBar { border: none; background: transparent; }");
+    menu_toolbar->addSeparator();
+    menu_toolbar->addAction(ui.open_action);
+    menu_toolbar->addAction(ui.open_dataset_action);
+    menu_toolbar->addAction(ui.save_action);
+    menu_toolbar->addSeparator();
+    menu_toolbar->addAction(ui.undo_action);
+    menu_toolbar->addAction(ui.redo_action);
+
+    if (ui.menuBar->isNativeMenuBar()) {
+        // a native menu bar (macOS) cannot contain widgets, use a regular toolbar
+        menu_toolbar->setMovable(false);
+        addToolBar(Qt::TopToolBarArea, menu_toolbar);
+    }
+    else {
+        // menu row: menu bar, toolbar, free space
+        auto menu_row = new QWidget(this);
+        menu_row->setBackgroundRole(QPalette::Base);
+        menu_row->setAutoFillBackground(true);
+        auto row_layout = new QHBoxLayout(menu_row);
+        row_layout->setContentsMargins(0, 0, 0, 0);
+        row_layout->setSpacing(0);
+
+        // detach the menu bar from the main window layout first,
+        // otherwise setMenuWidget() deletes it
+        layout()->setMenuBar(nullptr);
+        ui.menuBar->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Preferred);
+        // the toolbar with large icons is higher than the menu bar
+        row_layout->addWidget(ui.menuBar, 0, Qt::AlignVCenter);
+        row_layout->addWidget(menu_toolbar);
+        row_layout->addStretch();
+        setMenuWidget(menu_row);
+    }
 }
 
 void MainWindow::ShowAboutDialog() {
@@ -282,6 +556,50 @@ bool MainWindow::OnSave(bool select_new_filename) {
     }
 
     return result;
+}
+
+QString MainWindow::GetExamplesFolder() {
+    const QDir app_dir(QCoreApplication::applicationDirPath());
+    // "examples" next to the application binary
+    QStringList candidates = { app_dir.filePath("examples") };
+#ifdef Q_OS_MACOS
+    // application bundle: Contents/MacOS/anno, Contents/Resources/examples
+    candidates << app_dir.filePath("../Resources/examples");
+#endif
+    for (const auto &candidate : candidates) {
+        if (QFileInfo(candidate).isDir()) {
+            return QDir(candidate).absolutePath();
+        }
+    }
+    return {};
+}
+
+void MainWindow::InitExamplesMenu() {
+    // the examples are collected every time the menu is opened
+    connect(ui.menuExamples, &QMenu::aboutToShow, this, &MainWindow::UpdateExamplesMenu);
+    UpdateExamplesMenu();
+}
+
+void MainWindow::UpdateExamplesMenu() {
+    ui.menuExamples->clear();
+
+    QFileInfoList files;
+    auto folder = GetExamplesFolder();
+    if (!folder.isEmpty()) {
+        files = QDir(folder).entryInfoList({ "*.anno" }, QDir::Files, QDir::Name | QDir::IgnoreCase);
+    }
+
+    for (const auto &file : files) {
+        auto action = ui.menuExamples->addAction(file.fileName());
+        action->setToolTip(QDir::toNativeSeparators(file.absoluteFilePath()));
+        const auto path = file.absoluteFilePath();
+        // asks to save the modified project first, like a recent project
+        connect(action, &QAction::triggered, this, [this, path]() { OpenRecentProject(path); });
+    }
+
+    if (files.isEmpty()) {
+        ui.menuExamples->addAction(tr("No examples found"))->setEnabled(false);
+    }
 }
 
 void MainWindow::OpenRecentProject(const QString & full_file_name) {
@@ -435,10 +753,20 @@ void MainWindow::OnImageFileChanged(std::shared_ptr<FileModel> value) {
         selected_file_->GetUndoStack()->disconnect(this);
         ui.undo_action->disconnect(selected_file_->GetUndoStack());
         ui.redo_action->disconnect(selected_file_->GetUndoStack());
-    }   
+        disconnect(selected_file_.get(), &FileModel::file_updated, this, nullptr);
+    }
 
     selected_file_ = value;
-    ui.desktop->SetFile(value);
+
+    if (selected_file_) {
+        // markers changed: update the marker band of the video slider
+        connect(selected_file_.get(), &FileModel::file_updated, this, [this](bool) { UpdateVideoMarkerCounts(); });
+    }
+
+    // text files are shown in the text viewer, everything else as image
+    const bool is_text = value && IsTextFile(value->get_id());
+    ui.desktop->SetFile(is_text ? nullptr : value);
+    ShowTextFile(is_text ? value->get_id() : QString());
 
     if (selected_file_) {
         auto stack = selected_file_->GetUndoStack();

@@ -9,6 +9,8 @@
 #include "ProxyLabel.h"
 #include "ScriptPainter.h"
 #include <QApplication>
+#include <QBuffer>
+#include <QImageReader>
 #include <QJSEngine>
 #include <QMatrix3x3>
 #include <QMetaMethod>
@@ -17,6 +19,61 @@
 #include <QTransform>
 #include <algorithm>
 #include <cmath>
+#ifdef ANNO_USE_OPENCV
+#include <opencv2/videoio.hpp>
+// cv::imdecodeanimation is not available in older versions (Ubuntu packages)
+#define ANNO_OPENCV_HAS_ANIMATION (CV_VERSION_MAJOR > 4 || (CV_VERSION_MAJOR == 4 && CV_VERSION_MINOR >= 12))
+
+namespace {
+struct DecodedAnimation {
+    std::vector<cv::Mat> frames;
+    std::vector<int> durations; // milliseconds
+    int loop_count = 0;         // 0: infinite
+};
+
+/// Decodes all frames of a GIF / WebP file.
+/// Returns false if the file has less than two frames, it is shown as image then.
+bool DecodeAnimation(const QByteArray &buffer, DecodedAnimation &result) {
+#if ANNO_OPENCV_HAS_ANIMATION
+    cv::Mat raw(1, int(buffer.size()), CV_8UC1, (void*)buffer.data());
+    cv::Animation animation;
+    try {
+        // decode two frames first: files with a single frame are shown as image
+        if (!cv::imdecodeanimation(raw, animation, 0, 2) || animation.frames.size() < 2) {
+            return false;
+        }
+        animation = cv::Animation();
+        if (!cv::imdecodeanimation(raw, animation) || animation.frames.size() < 2) {
+            return false;
+        }
+    }
+    catch (const cv::Exception &) {
+        return false;
+    }
+    result.frames = animation.frames;
+    result.durations = animation.durations;
+    result.loop_count = animation.loop_count;
+    return true;
+#else
+    QByteArray data(buffer);
+    QBuffer device(&data);
+    device.open(QIODevice::ReadOnly);
+    QImageReader reader(&device);
+    if (!reader.supportsAnimation()) {
+        return false;
+    }
+    for (auto frame = reader.read(); !frame.isNull(); frame = reader.read()) {
+        auto image = frame.convertToFormat(QImage::Format_BGR888);
+        result.frames.push_back(cv::Mat(image.height(), image.width(), CV_8UC3, (void*)image.constBits(), image.bytesPerLine()).clone());
+        result.durations.push_back(reader.nextImageDelay());
+    }
+    // Qt: number of repetitions after the first run, -1: infinite
+    result.loop_count = reader.loopCount() + 1;
+    return result.frames.size() >= 2;
+#endif
+}
+}
+#endif
 
 struct PaintExtraFunctionsDW : public PaintExtraFunctions {
     struct Hint {
@@ -122,9 +179,14 @@ void DesktopWidget::SetFile(std::shared_ptr<FileModel> file) {
 
     if (file_) {
         file_->disconnect(this);
+        if (video_frame_ >= 0) {
+            // dynamic labels: store changes of the current frame
+            file_->CommitDynamicLabels();
+        }
     }
 
     image_.Clear();
+    CloseVideo();
 
     file_ = file;
 
@@ -137,6 +199,29 @@ void DesktopWidget::SetFile(std::shared_ptr<FileModel> file) {
         stamp_label_->SetSharedLabelIndex(-1);
     }
 
+#ifdef ANNO_USE_OPENCV
+    // videos and animations (GIF, WebP with more than one frame) are shown with the frame slider
+    bool is_video = false;
+    if (file_) {
+        file_->SetAnimated(false);
+        if (FileModel::IsVideoFile(file_->get_id())) {
+            OpenVideo();
+            is_video = true;
+        }
+        else if (FileModel::IsAnimationFile(file_->get_id())) {
+            is_video = OpenAnimation();
+        }
+    }
+
+    if (is_video) {
+        current_loader_ = nullptr;
+        for (auto l : file_->labels_) {
+            l->UpdateSharedProperties();
+            l->SetComputeVisualisationData(true);
+        }
+    }
+    else
+#endif
     if (file_) {
         set_is_loading_image(true);
         set_status(tr("Loading %0...").arg(QFileInfo(file_->get_id()).fileName()));
@@ -154,10 +239,198 @@ void DesktopWidget::SetFile(std::shared_ptr<FileModel> file) {
     }
     else {
         current_loader_ = nullptr;
+        // no image selected (folder or nothing), clear the properties of the previous image
+        set_image_properties({});
     }
 
     update();
 
+}
+
+void DesktopWidget::CloseVideo() {
+    const bool was_open = !video_frame_times_.empty();
+#ifdef ANNO_USE_OPENCV
+    video_.reset();
+    animation_frames_.clear();
+#endif
+    video_frame_times_.clear();
+    video_duration_ = 0;
+    video_frame_ = -1;
+    if (was_open) {
+        emit video_loaded(0);
+    }
+}
+
+void DesktopWidget::ShowInitialVideoFrame() {
+    emit video_loaded(GetVideoFrameCount());
+
+    // continue at the last position of this file: the last frame starting at or before that time
+    const auto &times = video_frame_times_;
+    int frame = int(std::upper_bound(times.begin(), times.end(), file_->GetVideoTime() + 1e-6) - times.begin()) - 1;
+    SetVideoFrame(std::max(0, frame));
+
+    if (get_fit_to_view_on_load()) {
+        FitBackgroundToView();
+    }
+}
+
+void DesktopWidget::OpenVideo() {
+#ifdef ANNO_USE_OPENCV
+    auto file_name = QFileInfo(file_->get_id()).fileName();
+    auto path = model_->get_filesystem()->GetLocalPath(file_->get_id());
+
+    video_ = std::make_unique<cv::VideoCapture>();
+    bool ok = false;
+    try {
+        ok = !path.isEmpty() && video_->open(path.toStdString(), cv::CAP_FFMPEG);
+    }
+    catch (const cv::Exception &) {
+        ok = false;
+    }
+    if (!ok) {
+        video_.reset();
+        set_status(tr("Load error: cannot open video %0").arg(file_name));
+        set_image_properties({});
+        return;
+    }
+
+    double fps = video_->get(cv::CAP_PROP_FPS);
+    if (!(fps > 0)) {
+        fps = 25;
+    }
+    int frame_count = std::max(1, int(video_->get(cv::CAP_PROP_FRAME_COUNT)));
+
+    // constant frame rate
+    video_frame_times_.resize(frame_count);
+    for (int i = 0; i < frame_count; ++i) {
+        video_frame_times_[i] = i / fps;
+    }
+    video_duration_ = frame_count / fps;
+
+    int fourcc = int(video_->get(cv::CAP_PROP_FOURCC));
+    QString codec;
+    for (int i = 0; i < 4; ++i) {
+        codec += QChar((fourcc >> (8 * i)) & 0xFF);
+    }
+
+    ImagePropertiesList properties;
+    properties.push_back({ "Size", QString("%0 bytes").arg(QFileInfo(path).size()) });
+    properties.push_back({ "Width", QString("%0 pix").arg(int(video_->get(cv::CAP_PROP_FRAME_WIDTH))) });
+    properties.push_back({ "Height", QString("%0 pix").arg(int(video_->get(cv::CAP_PROP_FRAME_HEIGHT))) });
+    properties.push_back({ "Frames", QString::number(frame_count) });
+    properties.push_back({ "FPS", QString::number(fps, 'f', 3) });
+    properties.push_back({ "Duration", QString("%0 s").arg(video_duration_, 0, 'f', 3) });
+    properties.push_back({ "Codec", codec.trimmed() });
+    set_image_properties(properties);
+    set_status({});
+
+    ShowInitialVideoFrame();
+#endif
+}
+
+bool DesktopWidget::OpenAnimation() {
+#ifdef ANNO_USE_OPENCV
+    auto buffer = model_->get_filesystem()->LoadFile(file_->get_id());
+    if (buffer.isEmpty()) {
+        return false;
+    }
+
+    DecodedAnimation animation;
+    if (!DecodeAnimation(buffer, animation)) {
+        return false;
+    }
+
+    // frames have individual durations (milliseconds)
+    double time = 0;
+    for (size_t i = 0; i < animation.frames.size(); ++i) {
+        cv::Mat frame = animation.frames[i];
+        if (frame.channels() == 4) {
+            cv::cvtColor(frame, frame, cv::COLOR_BGRA2BGR);
+        }
+        animation_frames_.push_back(frame);
+        video_frame_times_.push_back(time);
+        int duration_ms = i < animation.durations.size() ? animation.durations[i] : 0;
+        time += (duration_ms > 0 ? duration_ms : 100) / 1000.0;
+    }
+    video_duration_ = time;
+    file_->SetAnimated(true);
+
+    ImagePropertiesList properties;
+    properties.push_back({ "Size", QString("%0 bytes").arg(buffer.size()) });
+    properties.push_back({ "Width", QString("%0 pix").arg(animation_frames_[0].cols) });
+    properties.push_back({ "Height", QString("%0 pix").arg(animation_frames_[0].rows) });
+    properties.push_back({ "Frames", QString::number(animation_frames_.size()) });
+    properties.push_back({ "Duration", QString("%0 s").arg(video_duration_, 0, 'f', 3) });
+    properties.push_back({ "Loops", animation.loop_count ? QString::number(animation.loop_count) : tr("infinite") });
+    properties.push_back({ "Format", QFileInfo(file_->get_id()).suffix().toUpper() + tr(" animation") });
+    set_image_properties(properties);
+    set_status({});
+
+    ShowInitialVideoFrame();
+    return true;
+#else
+    return false;
+#endif
+}
+
+void DesktopWidget::SetVideoFrame(int frame) {
+#ifdef ANNO_USE_OPENCV
+    if (!file_ || video_frame_times_.empty()) {
+        return;
+    }
+
+    frame = std::max(0, std::min(frame, GetVideoFrameCount() - 1));
+    if (frame == video_frame_) {
+        return;
+    }
+
+    cv::Mat image;
+    if (!animation_frames_.empty()) {
+        image = animation_frames_[frame];
+    }
+    else if (video_) {
+        try {
+            // reading the next frame does not need seeking
+            if (frame != video_frame_ + 1) {
+                video_->set(cv::CAP_PROP_POS_FRAMES, frame);
+            }
+            video_->read(image);
+        }
+        catch (const cv::Exception &) {
+            image = cv::Mat();
+        }
+    }
+
+    if (image.empty()) {
+        // position of the stream is unknown now
+        video_frame_ = -1;
+        set_status(tr("Load error: cannot read frame %0").arg(frame));
+        return;
+    }
+
+    // dynamic labels: store changes of the previous frame, show the geometry of the new frame
+    if (video_frame_ >= 0) {
+        file_->CommitDynamicLabels();
+    }
+    video_frame_ = frame;
+    file_->SetVideoTime(video_frame_times_[frame]);
+    file_->ApplyDynamicLabels();
+    image_.Load(image);
+
+    // labels of other times are hidden and cannot stay selected or hovered
+    hovered_handle_ = nullptr;
+    hovered_label_ = nullptr;
+    if (selected_label_ && !file_->IsLabelActive(*selected_label_)) {
+        AbortCreation();
+        selected_handle_ = nullptr;
+        set_selected_label({});
+    }
+
+    emit video_frame_changed(frame);
+    update();
+#else
+    Q_UNUSED(frame)
+#endif
 }
 
 void DesktopWidget::ImageLoaded() {
@@ -367,6 +640,9 @@ void DesktopWidget::paintEvent(QPaintEvent *) {
         }
 
         for (auto label : file_->labels_) {
+            if (!file_->IsLabelActive(*label)) {
+                continue;
+            }
             xp.Info().is_selected = (selected_label_ == label);
             xp.Info().is_highlighted = !xp.Info().is_selected && (hovered_label_ == label);
             xp.RenderLabel(js_engine_, label.get());
@@ -603,7 +879,7 @@ std::shared_ptr<Label> DesktopWidget::FindLabelUnderCursor() {
 
     auto wi = GetWorldInfo();
     for (auto l : file_->labels_) {
-        if (l->HitTest(wi)) {
+        if (file_->IsLabelActive(*l) && l->HitTest(wi)) {
             auto area = l->Area();
             if (!label || area < smallest_area) {
                 label = l;
@@ -631,7 +907,7 @@ void DesktopWidget::StartExtraActionUnderCursor() {
     
     if (!label) {
         for (auto l : file_->labels_) {
-            if (l->StartExtraAction(wi, data)) {
+            if (file_->IsLabelActive(*l) && l->StartExtraAction(wi, data)) {
                 label = l;
                 break;
             }
@@ -855,6 +1131,9 @@ std::shared_ptr<LabelHandle> DesktopWidget::FindClosestHandle(QPointF position) 
 
     // TODO(ap): optimize (sort handles on change, etc)
     for (auto label : file_->labels_) {
+        if (!file_->IsLabelActive(*label)) {
+            continue;
+        }
         for (auto handle : label->GetHandles()) {
             auto length = (handle->GetPosition() - position).manhattanLength();
             if (length < closest_dist) {

@@ -37,6 +37,32 @@ public:
 
     bool HaveLabels() const { return !labels_.empty(); }
 
+    /// true if the file name has a video file extension
+    static bool IsVideoFile(const QString &file_id);
+
+    /// true if the file can be an animation (GIF, WebP); it is a video if it has more than one frame
+    static bool IsAnimationFile(const QString &file_id);
+    void SetAnimated(bool value) { animated_ = value; }
+
+    /// true for video files and animations with more than one frame
+    bool IsVideo() const { return animated_ || IsVideoFile(id_); }
+
+    /// Video files: current time of the video in seconds, new labels start at this time
+    double GetVideoTime() const { return video_time_; }
+    void SetVideoTime(double time) { video_time_ = time; }
+
+    /// true if the label is shown: always for images, for videos only at its time range
+    bool IsLabelActive(const Label &label) const { return !IsVideo() || label.IsActiveAt(video_time_); }
+
+    /// Undoable switch of the dynamic flag of a video label
+    void SetLabelDynamic(std::shared_ptr<Label> label, bool dynamic);
+
+    /// Dynamic labels: stores changed geometry as keyframes of the current video time
+    void CommitDynamicLabels();
+
+    /// Dynamic labels: shows the geometry of the current video time
+    void ApplyDynamicLabels();
+
     /// Return Proxy of the <label> or label itself, if it has no proxy
     std::shared_ptr<Label> GetOwner(std::shared_ptr<Label> label);
 
@@ -72,6 +98,8 @@ signals:
 private:
     bool is_modified_ = false;
     QString id_;
+    double video_time_ = 0;
+    bool animated_ = false;
     QUndoStack undo_stack_;
 
 public:

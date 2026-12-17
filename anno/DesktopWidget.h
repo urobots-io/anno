@@ -6,6 +6,11 @@
 #include "implement_q_property.h"
 #include <QJSEngine>
 #include <QWidget>
+#include <memory>
+
+#ifdef ANNO_USE_OPENCV
+namespace cv { class VideoCapture; }
+#endif
 
 class DesktopWidget : public QWidget
 {
@@ -89,9 +94,22 @@ private:
     // Create stamp label for selected <category_for_creation>
     void CreateStampLabel();
     
+public:
+    /// Video files and animations: number of frames, 0 if no video is loaded
+    int GetVideoFrameCount() const { return int(video_frame_times_.size()); }
+
+    /// Video files and animations: start time of every frame in seconds
+    const std::vector<double> &GetVideoFrameTimes() const { return video_frame_times_; }
+
+    /// Video files and animations: total duration in seconds
+    double GetVideoDuration() const { return video_duration_; }
+
 public slots:
     void SetFile(std::shared_ptr<FileModel>);
     void ImageLoaded();
+
+    /// Video files: show the frame with the given index
+    void SetVideoFrame(int frame);
 	
     void OnRerenderFile();
     void OnSelectLabel(std::shared_ptr<Label>);
@@ -131,8 +149,21 @@ signals:
     void selected_label_changed(std::shared_ptr<FileModel>, std::shared_ptr<Label>);
     void status_changed(QString);
     void image_properties_changed(const ImagePropertiesList&);
-	    
+
+    /// Video file or animation loaded (frame_count > 0) or closed (frame_count == 0)
+    void video_loaded(int frame_count);
+    void video_frame_changed(int frame);
+
 private:
+    void OpenVideo();
+    void CloseVideo();
+
+    /// GIF / WebP: returns true and shows the file as video if it has more than one frame
+    bool OpenAnimation();
+
+    /// shows the first frame or the frame of the current time of the file
+    void ShowInitialVideoFrame();
+
     void SetCategoryValueForSelectedLabel(int category_value);
     
     void ChangeCurrentCategory(int category_value);    
@@ -233,6 +264,15 @@ private:
     /// Loaders
 	ImageLoader* current_loader_ = nullptr;
 	std::vector<ImageLoader*> loaders_;
+
+    // video file (FFmpeg) or animation (GIF, WebP, all frames in memory)
+#ifdef ANNO_USE_OPENCV
+    std::unique_ptr<cv::VideoCapture> video_;
+    std::vector<cv::Mat> animation_frames_;
+#endif
+    std::vector<double> video_frame_times_;
+    double video_duration_ = 0;
+    int video_frame_ = -1;
 
     /// Current status
     QString status_;

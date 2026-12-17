@@ -4,10 +4,13 @@
 #include "ui_MainWindow.h"
 #include "settings.h"
 #include <QtWidgets/QMainWindow>
+#include <QLabel>
+#include <QPlainTextEdit>
 
 class LabelDefinitionPropertiesWidget;
 class SourcePicturesWidget;
 class ToolboxWidget;
+class VideoSlider;
 
 class MainWindow : public QMainWindow
 {
@@ -20,6 +23,9 @@ public:
 	ApplicationModel & GetModel() { return  model_; }
 
     void OpenProject(const QString & full_file_name);
+
+    /// Folder with the example projects installed with the application, empty if there is none
+    static QString GetExamplesFolder();
 
 protected:	
 	void closeEvent(QCloseEvent *event) override;    
@@ -51,6 +57,16 @@ public slots:
 
 private:	
 	bool CloseActiveProject();
+    void InitToolbars();
+    void InitTextViewer();
+    void InitVideoControls();
+    void InitExamplesMenu();
+    void UpdateExamplesMenu();
+    void UpdateVideoTimeLabel(int frame);
+    void UpdateVideoMarkerCounts();
+
+    /// Shows the text file instead of the image view, or the image view if file_id is empty.
+    void ShowTextFile(QString file_id);
 
 private:
 	Ui::MainWindowClass ui;
@@ -60,4 +76,13 @@ private:
 	RecentActionsList recent_projects_;
 
     std::shared_ptr<FileModel> selected_file_;
+
+    // read-only viewer for text files, shown instead of the image view
+    QPlainTextEdit *text_view_ = nullptr;
+    QLabel *text_message_ = nullptr;
+
+    // video files: frame slider below the image
+    QWidget *video_controls_ = nullptr;
+    VideoSlider *video_slider_ = nullptr;
+    QLabel *video_time_label_ = nullptr;
 };

@@ -7,7 +7,11 @@ greaterThan(QT_MAJOR_VERSION, 5) {
     QT += openglwidgets core5compat
 }
 
-CONFIG += c++11
+CONFIG += c++17
+
+# Headers of Qt 6.10.0 use __yield() without declaring it, which is an error with Xcode 27
+# (QT_ARCH is x86_64 for universal Qt builds, -Xarch_arm64 applies the option to arm64 only)
+macx: QMAKE_CXXFLAGS += -Xarch_arm64 -includearm_acle.h
 
 # The following define makes your compiler emit warnings if you use
 # any Qt feature that has been marked deprecated (the exact warnings
@@ -25,6 +29,14 @@ else: versionTarget.commands += cd $$PWD; bash scripts/generate_git_info.sh
 versionTarget.depends = FORCE
 QMAKE_EXTRA_TARGETS += versionTarget
 PRE_TARGETDEPS += git_info.cpp
+!win32 {
+    # update git_info.cpp before it is compiled, also if the build folder is not the source folder
+    versionObject.target = git_info.o
+    versionObject.depends = git_info.cpp
+    QMAKE_EXTRA_TARGETS += versionObject
+    # qmake does not find the path of a missing file (first build)
+    !exists($$PWD/git_info.cpp): system(cd $$shell_quote($$PWD) && bash scripts/generate_git_info.sh)
+}
 
 
 # You can also make your code fail to compile if it uses deprecated APIs.
@@ -212,6 +224,9 @@ FORMS += \
     StartupDialog.ui
 
 RESOURCES += MainWindow.qrc
+
+# icon of the app bundle (Finder, Dock)
+macx: ICON = Resources/anno.icns
 
 # Default rules for deployment.
 qnx: target.path = /tmp/$${TARGET}/bin

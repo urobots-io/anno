@@ -3,10 +3,12 @@
 
 #include "PointCloudDisplayWidget.h"
 #include "ColoredVertexData.h"
+#include "ImageData.h"
 #include "migration_helpers.h"
 #include "PointCloudDisplayShaders.h"
 #include <QApplication>
 #include <QFileInfo>
+#include <QImage>
 #include <QMouseEvent>
 #include <QRegularExpression>
 #include <math.h>

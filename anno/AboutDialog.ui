@@ -113,6 +113,13 @@
        </widget>
       </item>
       <item>
+       <widget class="QLabel" name="qt_version_label">
+        <property name="text">
+         <string>Qt Version</string>
+        </property>
+       </widget>
+      </item>
+      <item>
        <widget class="QLabel" name="opencv_version_label">
         <property name="text">
          <string>OpenCV Version</string>

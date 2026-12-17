@@ -39,7 +39,16 @@ int main(int argc, char *argv[]) {
 #endif
 #endif
 
+#if defined(Q_OS_MACOS) && QT_VERSION >= QT_VERSION_CHECK(6, 8, 0)
+    // Qt 6 follows the system dark mode, the UI relies on the light palette colors.
+    QGuiApplication::styleHints()->setColorScheme(Qt::ColorScheme::Light);
+#endif
+
 	urobots::qt_helpers::settings::Initialize("anno");
+
+    // Linux desktops take the icon of the window from the desktop entry with this name,
+    // see scripts/install_desktop_entry.sh
+    QGuiApplication::setDesktopFileName("anno");
 
     MainWindow w;
 	w.showMaximized();    

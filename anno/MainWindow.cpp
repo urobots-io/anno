@@ -380,9 +380,9 @@ void MainWindow::InitToolbars() {
     display_button->setMenu(display_menu);
     image_toolbar->addWidget(display_button);
 
-    // project and undo / redo buttons with small icons, in the menu bar line
+    // project and undo / redo buttons, in the menu bar line
     auto menu_toolbar = new QToolBar(this);
-    menu_toolbar->setIconSize(QSize(16, 16));
+    menu_toolbar->setIconSize(QSize(32, 32));
     menu_toolbar->setStyleSheet("QToolBar { border: none; background: transparent; }");
     menu_toolbar->addSeparator();
     menu_toolbar->addAction(ui.open_action);
@@ -410,7 +410,8 @@ void MainWindow::InitToolbars() {
         // otherwise setMenuWidget() deletes it
         layout()->setMenuBar(nullptr);
         ui.menuBar->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Preferred);
-        row_layout->addWidget(ui.menuBar);
+        // the toolbar with large icons is higher than the menu bar
+        row_layout->addWidget(ui.menuBar, 0, Qt::AlignVCenter);
         row_layout->addWidget(menu_toolbar);
         row_layout->addStretch();
         setMenuWidget(menu_row);

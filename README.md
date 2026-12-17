@@ -77,6 +77,9 @@ Install Qt, OpenCV and OpenEXR from the system packages, for example
 `brew install qt opencv openexr` on macOS, then build `anno/anno.pro` with Qt Creator or `qmake && make`.
 OpenCV and OpenEXR are found with `pkg-config`.
 
+On Linux, add anno to the application menu and show its icon in the dock (required on Wayland) with
+`anno/scripts/install_desktop_entry.sh <path to the anno binary>`. Use the option `--remove` to undo this.
+
 ## Credits
 The application icons are [Fluent UI System Icons](https://github.com/microsoft/fluentui-system-icons)
 by Microsoft, MIT license ([anno/Resources/LICENSE-fluentui-system-icons.txt](anno/Resources/LICENSE-fluentui-system-icons.txt)).
